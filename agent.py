@@ -11,9 +11,16 @@
 
 import anthropic
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
+
+try:
+    import requests as _requests_lib
+    _REQUESTS_AVAILABLE = True
+except ImportError:
+    _REQUESTS_AVAILABLE = False
 
 
 SYSTEM_PROMPT = """Ты — старший аналитик рынка нейротехнологий. Твоя специализация — ежедневный мониторинг и глубокий анализ рыночных сигналов.
@@ -129,6 +136,117 @@ def build_user_prompt(date_str: str) -> str:
 *Отчёт сгенерирован автоматически | Источники указаны в тексте*"""
 
 
+def _split_text(text: str, max_len: int = 1900) -> list[str]:
+    """Split long text into chunks that fit Notion's 2000-char limit."""
+    if len(text) <= max_len:
+        return [text]
+    chunks = []
+    while text:
+        chunks.append(text[:max_len])
+        text = text[max_len:]
+    return chunks
+
+
+def _rich_text(content: str) -> list[dict]:
+    return [{"type": "text", "text": {"content": chunk}} for chunk in _split_text(content)]
+
+
+def markdown_to_notion_blocks(text: str) -> list[dict]:
+    """Convert a Markdown report to a list of Notion block objects."""
+    blocks = []
+    for line in text.splitlines():
+        # Strip inline bold markers for simplicity
+        clean = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+
+        if clean.startswith("# "):
+            blocks.append({"object": "block", "type": "heading_1",
+                           "heading_1": {"rich_text": _rich_text(clean[2:].strip())}})
+        elif clean.startswith("## "):
+            blocks.append({"object": "block", "type": "heading_2",
+                           "heading_2": {"rich_text": _rich_text(clean[3:].strip())}})
+        elif clean.startswith("### "):
+            blocks.append({"object": "block", "type": "heading_3",
+                           "heading_3": {"rich_text": _rich_text(clean[4:].strip())}})
+        elif re.match(r"^---+$", clean.strip()):
+            blocks.append({"object": "block", "type": "divider", "divider": {}})
+        elif clean.startswith("- ") or clean.startswith("* "):
+            content = clean[2:].strip()
+            # Handle italic markers inside bullets
+            content = re.sub(r"\*(.+?)\*", r"\1", content)
+            blocks.append({"object": "block", "type": "bulleted_list_item",
+                           "bulleted_list_item": {"rich_text": _rich_text(content)}})
+        elif clean.strip() == "":
+            # Skip blank lines — Notion handles spacing automatically
+            pass
+        else:
+            # Paragraph — handle italic
+            content = re.sub(r"\*(.+?)\*", r"\1", clean.strip())
+            blocks.append({"object": "block", "type": "paragraph",
+                           "paragraph": {"rich_text": _rich_text(content)}})
+    return blocks
+
+
+def post_to_notion(report_text: str, date_str: str) -> None:
+    """Post the report to a Notion database page. No-op if env vars are missing."""
+    if not _REQUESTS_AVAILABLE:
+        print("\n  ⚠️  Пакет requests не установлен — Notion интеграция пропущена.")
+        print("     Установи его командой:  pip install requests")
+        return
+
+    token = os.environ.get("NOTION_TOKEN")
+    database_id = os.environ.get("NOTION_DATABASE_ID")
+    if not token or not database_id:
+        return
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Notion-Version": "2022-06-28",
+    }
+
+    blocks = markdown_to_notion_blocks(report_text)
+
+    # Notion allows max 100 children blocks in a single request
+    first_batch = blocks[:100]
+
+    payload = {
+        "parent": {"database_id": database_id},
+        "properties": {
+            "title": {
+                "title": [{"type": "text", "text": {"content": f"Нейротех дайджест {date_str}"}}]
+            }
+        },
+        "children": first_batch,
+    }
+
+    print("\n  📤 Публикация в Notion...", end="", flush=True)
+
+    resp = _requests_lib.post("https://api.notion.com/v1/pages", headers=headers, json=payload)
+    if resp.status_code not in (200, 201):
+        print(f"\n  ❌ Ошибка Notion ({resp.status_code}): {resp.text[:200]}")
+        return
+
+    page_id = resp.json()["id"]
+
+    # Append remaining blocks in batches of 100
+    remaining = blocks[100:]
+    while remaining:
+        batch = remaining[:100]
+        remaining = remaining[100:]
+        patch_resp = _requests_lib.patch(
+            f"https://api.notion.com/v1/blocks/{page_id}/children",
+            headers=headers,
+            json={"children": batch},
+        )
+        if patch_resp.status_code not in (200, 201):
+            print(f"\n  ⚠️  Часть блоков не добавлена ({patch_resp.status_code}): {patch_resp.text[:200]}")
+            break
+
+    notion_url = f"https://notion.so/{page_id.replace('-', '')}"
+    print(f" готово!")
+    print(f"  🔗 Notion: {notion_url}")
+
+
 def run_agent() -> None:
     client = anthropic.Anthropic()
 
@@ -141,6 +259,8 @@ def run_agent() -> None:
     print(f"{'═' * 62}")
     print("  Модель: Claude Opus 4.7")
     print("  Веб-поиск: активен")
+    if os.environ.get("NOTION_TOKEN") and os.environ.get("NOTION_DATABASE_ID"):
+        print("  Notion:    активен")
     print(f"{'─' * 62}\n")
     print("⏳ Запуск анализа (обычно 2–4 минуты)...\n")
 
@@ -209,6 +329,8 @@ def run_agent() -> None:
 
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(full_report)
+
+    post_to_notion(full_report, date_str)
 
     usage = final_response.usage if final_response else None
     cost_usd = 0.0
