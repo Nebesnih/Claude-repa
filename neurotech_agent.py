@@ -11,6 +11,8 @@ import json
 import sys
 from pathlib import Path
 
+from telegram_notifier import TelegramNotifier
+
 
 SYSTEM_PROMPT = """Ты — ведущий аналитик рынка нейротехнологий и нейроинтерфейсов.
 
@@ -70,6 +72,7 @@ def run_analytics_agent(
     date_from: str = "2026-05-01",
     output_file: str | None = None,
     verbose: bool = True,
+    telegram: TelegramNotifier | None = None,
 ) -> str:
     """
     Запускает агента аналитики рынка нейротехнологий.
@@ -170,6 +173,15 @@ def run_analytics_agent(
         output_path.write_text(report_text, encoding="utf-8")
         if verbose:
             print(f"\n✓ Отчёт сохранён: {output_path}")
+
+    if telegram:
+        today = datetime.date.today().strftime("%d.%m.%Y")
+        title = f"🧠 Neurotech Market Analytics — {today}"
+        if verbose:
+            print("\nОтправляю отчёт в Telegram...", end="", flush=True)
+        sent = telegram.send_report(report_text, title=title)
+        if verbose:
+            print(f" отправлено {sent} сообщ.")
 
     if verbose:
         print("=" * 70)
@@ -292,19 +304,54 @@ if __name__ == "__main__":
         action="store_true",
         help="Не выводить стриминг в консоль (только финальный результат)",
     )
+    parser.add_argument(
+        "--telegram",
+        action="store_true",
+        help="Отправить отчёт в Telegram (требует TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID)",
+    )
+    parser.add_argument(
+        "--tg-token",
+        type=str,
+        help="Telegram bot token (альтернатива TELEGRAM_BOT_TOKEN)",
+    )
+    parser.add_argument(
+        "--tg-chat",
+        type=str,
+        help="Telegram chat ID (альтернатива TELEGRAM_CHAT_ID)",
+    )
+    parser.add_argument(
+        "--tg-test",
+        action="store_true",
+        help="Проверить подключение к Telegram и выйти",
+    )
 
     args = parser.parse_args()
+
+    # Инициализируем Telegram если нужно
+    tg: TelegramNotifier | None = None
+    if args.telegram or args.tg_test:
+        tg = TelegramNotifier(
+            bot_token=args.tg_token or None,
+            chat_id=args.tg_chat or None,
+        )
+
+    if args.tg_test:
+        ok = tg.test_connection()
+        sys.exit(0 if ok else 1)
 
     if args.query:
         result = run_focused_query(args.query)
         if args.output:
             Path(args.output).write_text(result, encoding="utf-8")
             print(f"Результат сохранён: {args.output}")
+        if tg:
+            tg.send_report(result, title=f"🧠 Neurotech: {args.query}")
     else:
         report = run_analytics_agent(
             date_from=args.date_from,
             output_file=args.output,
             verbose=not args.quiet,
+            telegram=tg,
         )
 
         if args.json:
