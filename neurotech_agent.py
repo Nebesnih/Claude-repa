@@ -2,7 +2,7 @@
 Neurotech Market Analytics Agent
 
 Ежедневный агент мониторинга рынка нейроинтерфейсов и нейротехнологий.
-Использует Claude Opus 4.7 с web search для сбора и анализа актуальных сигналов рынка.
+Использует Claude Haiku 4.5 с web search для сбора и анализа актуальных сигналов рынка.
 """
 
 import anthropic
@@ -121,9 +121,8 @@ def run_analytics_agent(
     full_report = []
 
     with client.messages.stream(
-        model="claude-opus-4-7",
+        model="claude-haiku-4-5-20251001",
         max_tokens=8192,
-        thinking={"type": "adaptive"},
         system=SYSTEM_PROMPT,
         tools=[
             {"type": "web_search_20260209", "name": "web_search"},
@@ -131,36 +130,14 @@ def run_analytics_agent(
         ],
         messages=[{"role": "user", "content": user_message}],
     ) as stream:
-        in_thinking = False
-
         for event in stream:
-            if event.type == "content_block_start":
-                block = event.content_block
-                if block.type == "thinking":
-                    in_thinking = True
-                    if verbose:
-                        print("\n[Анализирую...]\n", end="", flush=True)
-                elif block.type == "text":
-                    if in_thinking:
-                        in_thinking = False
-                        if verbose:
-                            print("\n" + "-" * 70 + "\n")
-
-            elif event.type == "content_block_delta":
+            if event.type == "content_block_delta":
                 delta = event.delta
-                if hasattr(delta, "type"):
-                    if delta.type == "text_delta":
-                        text_chunk = delta.text
-                        full_report.append(text_chunk)
-                        if verbose:
-                            print(text_chunk, end="", flush=True)
-                    elif delta.type == "thinking_delta" and verbose:
-                        # Показываем прогресс мышления точками
-                        pass
-
-            elif event.type == "content_block_stop":
-                if in_thinking:
-                    in_thinking = False
+                if hasattr(delta, "type") and delta.type == "text_delta":
+                    text_chunk = delta.text
+                    full_report.append(text_chunk)
+                    if verbose:
+                        print(text_chunk, end="", flush=True)
 
         if verbose:
             print("\n")
@@ -214,9 +191,8 @@ def run_focused_query(query: str, context: str = "") -> str:
     result_parts = []
 
     with client.messages.stream(
-        model="claude-opus-4-7",
+        model="claude-haiku-4-5-20251001",
         max_tokens=4096,
-        thinking={"type": "adaptive"},
         system=SYSTEM_PROMPT,
         tools=[
             {"type": "web_search_20260209", "name": "web_search"},
@@ -360,7 +336,7 @@ if __name__ == "__main__":
                 metadata={
                     "date_from": args.date_from,
                     "queries": SEARCH_QUERIES,
-                    "model": "claude-opus-4-7",
+                    "model": "claude-haiku-4-5-20251001",
                 },
             )
             print(f"JSON сохранён: {json_file}")
